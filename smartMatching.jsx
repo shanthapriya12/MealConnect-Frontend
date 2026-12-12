@@ -12,8 +12,7 @@ import {
   Truck,
 } from "lucide-react";
 
-import { getBestMatches } from "../services/matchingService";
-
+import { getBestMatches } from "./matchingService.js";
 function PageHeading({ title, subtitle }) {
   return (
     <div className="page-heading">
