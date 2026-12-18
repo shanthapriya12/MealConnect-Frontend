@@ -35,7 +35,6 @@ function MatchBadge({ score }) {
 
 export function SmartMatchingPage({
   foods,
-  user,
   onRequest,
 }) {
   const [form, setForm] = useState({
@@ -387,84 +386,93 @@ export function SmartMatchingPage({
 
 export function DonorIncomingRequests({
   requests,
-  foods,
-  user,
   onUpdate,
+  deliveries = [],
+  volunteers = [],
+  onAssign,
 }) {
-  const incoming = requests.filter((request) => {
-    const food = foods.find((item) => item.id === request.foodId);
-
-    return (
-      request.donor === user.name ||
-      food?.donor === user.name
-    );
-  });
+  const [selectedVolunteers, setSelectedVolunteers] = useState({});
 
   return (
     <>
       <PageHeading
         title="Incoming food requests"
-        subtitle="Review receiver requirements and manage your donation requests."
+        subtitle="Review receiver requests, make decisions, and assign volunteers."
       />
-
       <div className="request-list">
-        {incoming.map((request) => (
-          <div className="panel incoming-request" key={request.id}>
-            <div className="incoming-request-top">
-              <div>
-                <span className="eyebrow">REQUEST #{request.id}</span>
-                <h3>{request.foodName}</h3>
-                <p>Requested by {request.receiver}</p>
+        {requests.map((request) => {
+          const delivery = deliveries.find((item) => item.foodRequestId === request.id);
+          const canAssign = request.status === "Accepted" &&
+            (!delivery || delivery.apiStatus === "CANCELLED");
+
+          return (
+            <div className="panel incoming-request" key={request.id}>
+              <div className="incoming-request-top">
+                <div>
+                  <span className="eyebrow">REQUEST #{request.id}</span>
+                  <h3>{request.foodName}</h3>
+                  <p>Requested by {request.receiver}</p>
+                </div>
+                <span className={"status status-" + request.status.toLowerCase().replaceAll(" ", "-")}>
+                  {request.status}
+                </span>
               </div>
-              <span className={`status status-${request.status.toLowerCase().replaceAll(" ", "-")}`}>
-                {request.status}
-              </span>
+              <div className="request-detail-grid">
+                <span><Utensils size={15} /> Servings: {request.quantity}</span>
+                <span><MapPin size={15} /> Pickup: {request.location || "See donation listing"}</span>
+                <span><Clock size={15} /> Requested: {request.date}</span>
+              </div>
+              {request.additionalRequirements && (
+                <p className="request-extra">Receiver note: {request.additionalRequirements}</p>
+              )}
+              {request.status === "Pending" && (
+                <div className="action-pair">
+                  <button className="approve-btn" onClick={() => onUpdate(request.id, "Accepted")}>
+                    <CheckCircle size={14} /> Accept
+                  </button>
+                  <button className="reject-btn" onClick={() => onUpdate(request.id, "Rejected")}>
+                    <XCircle size={14} /> Reject
+                  </button>
+                </div>
+              )}
+              {canAssign && (
+                <div className="action-pair">
+                  <label>
+                    Assign volunteer
+                    <select
+                      value={selectedVolunteers[request.id] || ""}
+                      onChange={(event) => setSelectedVolunteers((current) => ({
+                        ...current,
+                        [request.id]: event.target.value,
+                      }))}
+                    >
+                      <option value="">Choose a volunteer</option>
+                      {volunteers.map((volunteer) => (
+                        <option value={volunteer.id} key={volunteer.id}>
+                          {volunteer.name}{volunteer.city ? " · " + volunteer.city : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    className="btn btn-primary"
+                    disabled={!selectedVolunteers[request.id]}
+                    onClick={() => onAssign(request.id, Number(selectedVolunteers[request.id]))}
+                  >
+                    Assign delivery
+                  </button>
+                  {volunteers.length === 0 && <p>No active volunteers are available yet.</p>}
+                </div>
+              )}
+              {delivery && delivery.apiStatus !== "CANCELLED" && (
+                <p className="request-status-note">
+                  Delivery {delivery.status.toLowerCase()} · Volunteer: {delivery.volunteer}
+                </p>
+              )}
             </div>
-
-            <div className="request-detail-grid">
-              <span><Utensils size={15} /> Quantity: {request.quantity}</span>
-              <span><Users size={15} /> People: {request.people || "Not specified"}</span>
-              <span><MapPin size={15} /> Receiver: {request.receiverLocation || request.location}</span>
-              <span><Clock size={15} /> Required: {request.requiredAt || request.date}</span>
-            </div>
-
-            {request.matchScore && (
-              <div className="request-match-info">
-                <b>{request.matchScore}% matching score</b>
-                <p>{(request.matchReasons || []).join(" · ")}</p>
-              </div>
-            )}
-
-            {request.additionalRequirements && (
-              <p className="request-extra">
-                Additional requirements: {request.additionalRequirements}
-              </p>
-            )}
-
-            {request.status === "Pending" ? (
-              <div className="action-pair">
-                <button
-                  className="approve-btn"
-                  onClick={() => onUpdate(request.id, "Accepted")}
-                >
-                  <CheckCircle size={14} /> Accept
-                </button>
-                <button
-                  className="reject-btn"
-                  onClick={() => onUpdate(request.id, "Rejected")}
-                >
-                  <XCircle size={14} /> Reject
-                </button>
-              </div>
-            ) : (
-              <p className="request-status-note">
-                Current status: <b>{request.status}</b>
-              </p>
-            )}
-          </div>
-        ))}
-
-        {incoming.length === 0 && (
+          );
+        })}
+        {requests.length === 0 && (
           <div className="panel">
             <h3>No incoming requests</h3>
             <p>New receiver requests will appear here.</p>
@@ -474,7 +482,6 @@ export function DonorIncomingRequests({
     </>
   );
 }
-
 
 // ADMIN MATCHING MANAGEMENT
 

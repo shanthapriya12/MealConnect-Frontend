@@ -1,14 +1,8 @@
-import {
-
-  getUserRewardSummary,
-
-  getRewardLeaderboard,
-
- } from "./rewardsService.jsx";
+import { getRewardLeaderboard } from "./rewardsService.jsx";
 
  
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 
  
 
@@ -20,31 +14,24 @@ import {
 
   Search, MapPin, Clock, Plus, ArrowRight, CheckCircle,
 
-  HandHeart, TrendingUp, Bell, User, ShieldCheck, Trash2,Sparkles,
+  HandHeart, TrendingUp, User, Trash2,Sparkles,
 
 } from "lucide-react";
 
  
 
-import { initialFoods, initialRequests, users } from "./dummyData.js";
+import { users } from "./dummyData.js";
 
- 
-
-const readData = (key, fallback) => {
-
-  try {
-
-    const saved = localStorage.getItem(key);
-
-    return saved ? JSON.parse(saved) : fallback;
-
-  } catch {
-
-    return fallback;
-
-  }
-
-};
+import {
+  clearAuthTokens,
+  apiList,
+  apiRequest,
+  fetchProfile,
+  getAccessToken,
+  loginWithEmail,
+  logoutSession,
+  registerAccount,
+} from "./api.js";
 
  
 
@@ -58,107 +45,184 @@ import {
 
 } from "./smartMatching.jsx";
 
+import { DeliveryQrScanner, VolunteerDeliveryQr, DemoOrganisationQrScanner } from "./DeliveryQrScanner.jsx";
+import { QRCodeSVG } from "qrcode.react";
+
  
+
+const toAppUser = (profile) => {
+  const roles = {
+    DONOR: "Donor",
+    RECEIVER: "Receiver",
+    VOLUNTEER: "Volunteer",
+  };
+
+  return {
+    id: profile.id,
+    name:
+      `${profile.first_name || ""} ${profile.last_name || ""}`.trim() ||
+      profile.username,
+    email: profile.email,
+    role: profile.is_staff ? "Admin" : roles[profile.role] || profile.role,
+    phone: profile.phone || "",
+    username: profile.username,
+  };
+};
+
+const FOOD_CATEGORY_LABELS = {
+  COOKED: "Meals",
+  RAW: "Raw",
+  PACKAGED: "Packaged",
+  BAKERY: "Bakery",
+  FRUITS: "Fruits",
+  VEGETABLES: "Vegetables",
+  OTHER: "Other",
+};
+
+const FOOD_STATUS_LABELS = {
+  AVAILABLE: "Available",
+  RESERVED: "Reserved",
+  COLLECTED: "Collected",
+  EXPIRED: "Expired",
+};
+
+const REQUEST_STATUS_LABELS = {
+  PENDING: "Pending",
+  ACCEPTED: "Accepted",
+  REJECTED: "Rejected",
+  CANCELLED: "Cancelled",
+  COMPLETED: "Completed",
+};
+
+const DELIVERY_STATUS_LABELS = {
+  ASSIGNED: "Assigned",
+  ACCEPTED: "Accepted",
+  PICKED_UP: "Picked Up",
+  IN_TRANSIT: "In Transit",
+  DELIVERED: "Completed",
+  CANCELLED: "Cancelled",
+};
+
+const toAppFood = (food) => ({
+  id: food.id,
+  name: food.food_name,
+  description: food.description,
+  category: FOOD_CATEGORY_LABELS[food.category] || food.category,
+  quantity: Number(food.quantity),
+  unit: food.quantity_unit,
+  servings: Number(food.servings),
+  donor: food.donor_name,
+  location: [food.city, food.state].filter(Boolean).join(", "),
+  pickupAddress: food.pickup_address,
+  city: food.city,
+  state: food.state,
+  pincode: food.pincode,
+  expiry: food.expiry_time ? new Date(food.expiry_time).toLocaleString() : "—",
+  expiryTime: food.expiry_time,
+  image: food.image || "https://images.unsplash.com/photo-1547592180-85f173990554?w=700",
+  status: FOOD_STATUS_LABELS[food.status] || food.status,
+});
+
+const toApiFoodCategory = (category) => ({
+  Meals: "COOKED",
+  Rice: "COOKED",
+  Raw: "RAW",
+  Packaged: "PACKAGED",
+  Bakery: "BAKERY",
+  Fruits: "FRUITS",
+  Vegetables: "VEGETABLES",
+  Other: "OTHER",
+}[category] || "OTHER");
+
+const toAppRequest = (request, foods) => {
+  const food = foods.find((item) => item.id === request.food_listing);
+
+  return {
+    id: request.id,
+    foodId: request.food_listing,
+    foodName: request.food_name || food?.name || "Food listing",
+    donor: food?.donor || "",
+    receiver: request.receiver_name || "Receiver",
+    quantity: Number(request.requested_servings),
+    additionalRequirements: request.message || "",
+    location: food?.location || "",
+    status: REQUEST_STATUS_LABELS[request.status] || request.status,
+    date: request.created_at ? new Date(request.created_at).toLocaleDateString() : "—",
+    volunteer: "Not assigned",
+    stockReserved: request.status === "ACCEPTED",
+  };
+};
+
+const toAppDelivery = (delivery) => {
+  const details = delivery.request_details || {};
+  return {
+    id: delivery.id,
+    foodRequestId: delivery.food_request,
+    foodName: delivery.food_name,
+    receiver: delivery.receiver_name,
+    volunteer: delivery.volunteer_name,
+    volunteerId: delivery.volunteer,
+    volunteerPhone: delivery.volunteer_phone || "",
+    quantity: Number(details.requested_servings || 0),
+    location: [details.pickup_address, details.city, details.state].filter(Boolean).join(", "),
+    status: DELIVERY_STATUS_LABELS[delivery.status] || delivery.status,
+    apiStatus: delivery.status,
+    liveLocation: delivery.live_location,
+    pickupAddress: details.pickup_address || "",
+    destinationAddress: details.destination_address || "",
+    destination: [details.destination_city, details.destination_state].filter(Boolean).join(", "),
+    pickupTime: delivery.pickup_time,
+    deliveredTime: delivery.delivered_time,
+  };
+};
+
+const toAppVolunteer = (volunteer) => ({
+  id: volunteer.id,
+  name: `${volunteer.first_name || ""} ${volunteer.last_name || ""}`.trim() || volunteer.username,
+  username: volunteer.username,
+  phone: volunteer.phone,
+  city: volunteer.city,
+});
+
+const toAppMoneyDonation = (donation) => ({
+  id: donation.id,
+  donor: donation.donor_name || "",
+  amount: Number(donation.amount),
+  transactionReference: donation.transaction_reference || "",
+  date: donation.created_at ? new Date(donation.created_at).toLocaleString() : "—",
+  apiStatus: donation.status,
+  status: {
+    PENDING: "Pending verification",
+    VERIFIED: "Verified",
+    REJECTED: "Rejected",
+  }[donation.status] || donation.status,
+});
 
 export default function App() {
 
-  const createSmartRequest = (food, details, match) => {
+  const createSmartRequest = (food, details) =>
+    createRequest(food, details.quantity, details.additionalRequirements);
+  const [user, setUser] = useState(null);
 
-  const duplicate = requests.some(
+  const [foods, setFoods] = useState([]);
 
-    (r) =>
+  const [requests, setRequests] = useState([]);
 
-      r.foodId === food.id &&
+  const [deliveries, setDeliveries] = useState([]);
 
-      r.receiver === user.name &&
+  const [volunteers, setVolunteers] = useState([]);
 
-      ["Pending", "Accepted", "Preparing Food", "Ready for Pickup", "Out for Delivery"].includes(r.status)
+  const [dataLoading, setDataLoading] = useState(false);
 
-  );
+  const [dataError, setDataError] = useState("");
 
- 
+  const [moneyDonations, setMoneyDonations] = useState([]);
 
-  if (duplicate) {
+  const [moneyDonationSummary, setMoneyDonationSummary] = useState(null);
 
-    notify("You already have an active request for this food.");
+  const [rewardSummary, setRewardSummary] = useState(null);
 
-    return;
-
-  }
-
- 
-
-  if (Number(details.quantity) > food.quantity) {
-
-    notify("The available food quantity is insufficient.");
-
-    return;
-
-  }
-
- 
-
-  const newRequest = {
-
-    id: Date.now(),
-
-    foodId: food.id,
-
-    foodName: food.name,
-
-    donor: food.donor,
-
-    receiver: user.name,
-
-    quantity: Number(details.quantity),
-
-    people: Number(details.people),
-
-    location: food.location,
-
-    receiverLocation: details.location,
-
-    foodType: details.foodType,
-
-    preference: details.preference,
-
-    requiredAt: details.requiredAt,
-
-    additionalRequirements: details.additionalRequirements,
-
-    matchScore: match.score,
-
-    matchReasons: match.reasons,
-
-    status: "Pending",
-
-    date: new Date().toLocaleDateString("en-IN"),
-
-    volunteer: "Not assigned",
-
-    stockReserved: false,
-
-  };
-
- 
-
-  setRequests((old) => [newRequest, ...old]);
-
- 
-
-  notify(`Request sent to ${food.donor}!`);
-
-  setPage("my-requests");
-
-};
-
- 
-
-  const [user, setUser] = useState(() => readData("mc_user", null));
-
-  const [foods, setFoods] = useState(() => readData("mc_foods", initialFoods));
-
-  const [requests, setRequests] = useState(() => readData("mc_requests", initialRequests));
+  const [rewardHistory, setRewardHistory] = useState([]);
 
   const [page, setPage] = useState("home");
 
@@ -168,27 +232,83 @@ export default function App() {
 
  
 
+  const refreshRoleData = useCallback(async (activeUser) => {
+    if (!activeUser) return;
+    setDataLoading(true);
+    setDataError("");
+
+    try {
+      const foodPath = activeUser.role === "Donor" ? "food/my-listings/" : "food/";
+      const requestPath = activeUser.role === "Donor"
+        ? "orders/donor-requests/"
+        : activeUser.role === "Receiver"
+          ? "orders/my-requests/"
+          : null;
+      const isDonor = activeUser.role === "Donor";
+      const isAdmin = activeUser.role === "Admin";
+      const [foodRows, requestRows, deliveryRows, volunteerRows, donationRows, donationSummaryData, rewardSummaryData, rewardRows] = await Promise.all([
+        apiList(foodPath),
+        requestPath ? apiList(requestPath) : Promise.resolve([]),
+        apiList("deliveries/my-deliveries/"),
+        isDonor ? apiList("accounts/volunteers/") : Promise.resolve([]),
+        isDonor ? apiList("donations/my-donations/") : isAdmin ? apiList("donations/admin/") : Promise.resolve([]),
+        isDonor ? apiRequest("donations/summary/") : Promise.resolve(null),
+        isDonor ? apiRequest("rewards/summary/") : Promise.resolve(null),
+        isDonor ? apiList("rewards/history/") : Promise.resolve([]),
+      ]);
+      const appFoods = foodRows.map(toAppFood);
+      setFoods(appFoods);
+      setRequests(requestRows.map((request) => toAppRequest(request, appFoods)));
+      setDeliveries(deliveryRows.map(toAppDelivery));
+      setVolunteers(volunteerRows.map(toAppVolunteer));
+      setMoneyDonations(donationRows.map(toAppMoneyDonation));
+      setMoneyDonationSummary(donationSummaryData);
+      setRewardSummary(rewardSummaryData);
+      setRewardHistory(rewardRows);
+    } catch (error) {
+      setDataError(error.message || "Unable to load your MealConnect data.");
+    } finally {
+      setDataLoading(false);
+    }
+  }, [setDataLoading, setDataError, setFoods, setRequests, setDeliveries, setVolunteers, setMoneyDonations, setMoneyDonationSummary, setRewardSummary, setRewardHistory]);
+
   useEffect(() => {
+    let cancelled = false;
 
-    localStorage.setItem("mc_foods", JSON.stringify(foods));
+    const restoreSession = async () => {
+      if (!getAccessToken()) return;
 
-  }, [foods]);
+      try {
+        const profile = await fetchProfile();
+        if (!cancelled) {
+          const activeUser = toAppUser(profile);
+          setUser(activeUser);
+          setPage("dashboard");
+          await refreshRoleData(activeUser);
+        }
+      } catch {
+        clearAuthTokens();
+      }
+    };
 
- 
+    restoreSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshRoleData]);
 
+  const hasInTransitDelivery = deliveries.some((delivery) => delivery.apiStatus === "IN_TRANSIT");
   useEffect(() => {
-
-    localStorage.setItem("mc_requests", JSON.stringify(requests));
-
-  }, [requests]);
-
- 
-
+    if (page !== "my-tasks" || user?.role !== "Volunteer" || !hasInTransitDelivery) return undefined;
+    const interval = window.setInterval(() => refreshRoleData(user), 15000);
+    return () => window.clearInterval(interval);
+  }, [page, user, hasInTransitDelivery, refreshRoleData]);
+  const hasActiveDelivery = deliveries.some((delivery) => ["ASSIGNED", "ACCEPTED", "PICKED_UP", "IN_TRANSIT"].includes(delivery.apiStatus));
   useEffect(() => {
-
-    localStorage.setItem("mc_user", JSON.stringify(user));
-
-  }, [user]);
+    if (page !== "tracking" || !["Donor", "Receiver"].includes(user?.role) || !hasActiveDelivery) return undefined;
+    const interval = window.setInterval(() => refreshRoleData(user), 15000);
+    return () => window.clearInterval(interval);
+  }, [page, user, hasActiveDelivery, refreshRoleData]);
 
  
 
@@ -200,521 +320,233 @@ export default function App() {
 
   };
 
- 
-
   const login = async (email, password) => {
-
     try {
-
-      const response = await fetch(
-
-        "http://127.0.0.1:8000/api/accounts/login/",
-
-        {
-
-          method: "POST",
-
-          headers: {
-
-            "Content-Type": "application/json",
-
-          },
-
-          body: JSON.stringify({ email, password }),
-
-        }
-
-      );
-
- 
-
-      const data = await response.json();
-
- 
-
-      if (!response.ok) {
-
-        throw new Error(
-
-          data.detail || "Login failed. Please check your email and password."
-
-        );
-
-      }
-
- 
-
-      localStorage.setItem("access", data.access);
-
-      localStorage.setItem("refresh", data.refresh);
-
- 
-
-      const profileResponse = await fetch(
-
-        "http://127.0.0.1:8000/api/accounts/profile/",
-
-        {
-
-          headers: {
-
-            Authorization: `Bearer ${data.access}`,
-
-          },
-
-        }
-
-      );
-
- 
-
-      const profile = await profileResponse.json();
-
- 
-
-      if (!profileResponse.ok) {
-
-        throw new Error("Login succeeded, but the account profile could not be loaded.");
-
-      }
-
- 
-
-      const roleMap = {
-
-        DONOR: "Donor",
-
-        RECEIVER: "Receiver",
-
-        VOLUNTEER: "Volunteer",
-
-      };
-
- 
-
-      const loggedInUser = {
-
-        id: profile.id,
-
-        name:
-
-          `${profile.first_name || ""} ${profile.last_name || ""}`.trim() ||
-
-          profile.username,
-
-        email: profile.email,
-
-        role: roleMap[profile.role] || profile.role,
-
-      };
-
- 
-
-      setUser(loggedInUser);
-
+      await loginWithEmail(email, password);
+      const profile = await fetchProfile();
+      const activeUser = toAppUser(profile);
+      setUser(activeUser);
       setPage("dashboard");
-
+      await refreshRoleData(activeUser);
       notify("Welcome to MealConnect!");
-
     } catch (error) {
-
-      localStorage.removeItem("access");
-
-      localStorage.removeItem("refresh");
-
+      clearAuthTokens();
       notify(error.message || "Unable to connect to the backend.");
-
     }
-
   };
-
- 
 
   const register = async (form) => {
-
     try {
-
       const nameParts = form.name.trim().split(/\s+/);
-
- 
-
-      const response = await fetch(
-
-        "http://127.0.0.1:8000/api/accounts/register/",
-
-        {
-
-          method: "POST",
-
-          headers: {
-
-            "Content-Type": "application/json",
-
-          },
-
-          body: JSON.stringify({
-
-            username: form.username.trim(),
-
-            email: form.email.trim(),
-
-            password: form.password,
-
-            password2: form.password,
-
-            first_name: nameParts[0],
-
-            last_name: nameParts.slice(1).join(" "),
-
-            role: form.role.toUpperCase(),
-
-          }),
-
-        }
-
-      );
-
- 
-
-      const data = await response.json();
-
- 
-
-      if (!response.ok) {
-
-        const firstError = Object.values(data).flat()[0];
-
-        throw new Error(
-
-          firstError || data.detail || "Registration failed. Please check your details."
-
-        );
-
-      }
-
- 
+      await registerAccount({
+        username: form.username.trim(),
+        email: form.email.trim(),
+        password: form.password,
+        password2: form.password,
+        first_name: nameParts[0],
+        last_name: nameParts.slice(1).join(" "),
+        role: form.role.toUpperCase(),
+      });
 
       notify("Account created. Signing you in...");
-
       await login(form.email.trim(), form.password);
-
     } catch (error) {
-
       notify(error.message || "Unable to register.");
-
     }
-
   };
 
- 
-
-  const logout = () => {
-
+  const logout = async () => {
+    try {
+      await logoutSession();
+    } catch {
+      clearAuthTokens();
+    }
     setUser(null);
-
     setPage("home");
-
-    localStorage.removeItem("mc_user");
-
-    localStorage.removeItem("access");
-
-    localStorage.removeItem("refresh");
-
+    setFoods([]);
+    setRequests([]);
+    setDeliveries([]);
+    setVolunteers([]);
+    setMoneyDonations([]);
+    setMoneyDonationSummary(null);
+    setRewardSummary(null);
+    setRewardHistory([]);
     notify("Logged out successfully.");
-
   };
 
  
 
-  const addFood = (food) => {
+  const addFood = async (food) => {
+    try {
+      const body = new FormData();
+      body.append("food_name", food.name.trim());
+      body.append("description", food.description || "");
+      body.append("category", toApiFoodCategory(food.category));
+      body.append("quantity", String(food.quantity));
+      body.append("quantity_unit", food.unit.toLowerCase());
+      body.append("servings", String(food.servings));
+      body.append("prepared_at", new Date(food.preparedAt).toISOString());
+      body.append("expiry_time", new Date(food.expiry).toISOString());
+      body.append("pickup_address", food.location.trim());
+      body.append("city", food.city.trim());
+      body.append("state", food.state.trim());
+      body.append("pincode", food.pincode.trim());
+      if (food.image) body.append("image", food.image);
 
-    setFoods((old) => [{ ...food, id: Date.now(), status: "Available" }, ...old]);
-
-    notify("Food donation published successfully!");
-
-    setPage("my-donations");
-
+      await apiRequest("food/", { method: "POST", body });
+      setPage("my-donations");
+      await refreshRoleData(user);
+      notify("Food donation published successfully!");
+    } catch (error) {
+      notify(error.message || "Unable to publish this food donation.");
+    }
   };
-
- 
-
-  const createRequest = (food, quantity) => {
-
-    if (quantity < 1 || quantity > food.quantity) {
-
-      notify("Please enter a valid quantity.");
-
-      return;
-
+  const addMoneyDonation = async (amount, transactionReference) => {
+    if (!amount || Number(amount) <= 0) {
+      notify("Please enter a valid donation amount.");
+      return false;
     }
 
- 
+    try {
+      await apiRequest("donations/create/", {
+        method: "POST",
+        body: {
+          amount: Number(amount),
+          transaction_reference: transactionReference.trim(),
+        },
+      });
+      await refreshRoleData(user);
+      notify("Donation record submitted as pending verification. Payment is not verified by this form.");
+      return true;
+    } catch (error) {
+      notify(error.message || "Unable to record this money donation.");
+      return false;
+    }
+  };
+  const createRequest = async (food, servings, message = "") => {
+    if (!Number.isInteger(Number(servings)) || Number(servings) < 1 || Number(servings) > food.servings) {
+      notify("Please enter a valid number of servings.");
+      return;
+    }
 
-    const newRequest = {
+    try {
+      await apiRequest("orders/create/", {
+        method: "POST",
+        body: {
+          food_listing: food.id,
+          requested_servings: Number(servings),
+          message: message || "",
+        },
+      });
+      await refreshRoleData(user);
+      notify("Food request submitted!");
+    } catch (error) {
+      notify(error.message || "Unable to submit your food request.");
+    }
+  };
+  const updateDeliveryLocation = async (deliveryId, latitude, longitude) => {
+    try {
+      await apiRequest("deliveries/" + deliveryId + "/update-location/", {
+        method: "POST",
+        body: { latitude, longitude },
+      });
+      return true;
+    } catch (error) {
+      console.error(error.message || "Unable to share the delivery location.");
+      return false;
+    }
+  };
 
-      id: Date.now(),
+  const confirmDelivery = async (token) => {
+    try {
+      await apiRequest("deliveries/confirm-receipt/", {
+        method: "POST",
+        body: { token },
+      });
+      await refreshRoleData(user);
+      notify("Delivery confirmed successfully.");
+      return true;
+    } catch (error) {
+      notify(error.message || "Unable to verify this delivery QR code.");
+      return false;
+    }
+  };
+  const updateRequest = async (id, decision) => {
+    const apiDecision = decision === "Accepted" ? "ACCEPTED" : "REJECTED";
 
-      foodId: food.id,
+    try {
+      await apiRequest("orders/donor-requests/" + id + "/decision/", {
+        method: "POST",
+        body: { decision: apiDecision },
+      });
+      await refreshRoleData(user);
+      notify("Request " + decision.toLowerCase() + "!");
+    } catch (error) {
+      notify(error.message || "Unable to update this request.");
+    }
+  };
+  const assignVolunteer = async (foodRequestId, volunteerId) => {
+    try {
+      await apiRequest("deliveries/assign/", {
+        method: "POST",
+        body: { food_request: foodRequestId, volunteer: volunteerId },
+      });
+      await refreshRoleData(user);
+      notify("Delivery task assigned successfully!");
+    } catch (error) {
+      notify(error.message || "Unable to assign this volunteer.");
+    }
+  };
 
-      foodName: food.name,
-
-      receiver: user.name,
-
-      quantity: Number(quantity),
-
-      location: food.location,
-
-      status: "Pending",
-
-      date: new Date().toLocaleDateString("en-IN"),
-
-      volunteer: "Not assigned",
-
-      stockReserved: true,
-
+  const updateDeliveryStatus = async (deliveryId, nextStatus) => {
+    const apiStatuses = {
+      Accepted: "ACCEPTED",
+      "Picked Up": "PICKED_UP",
+      "In Transit": "IN_TRANSIT",
     };
+    const apiStatus = apiStatuses[nextStatus];
+    if (!apiStatus) return;
 
- 
-
-    setRequests((old) => [newRequest, ...old]);
-
-    setFoods((old) =>
-
-      old.map((f) =>
-
-        f.id === food.id
-
-          ? { ...f, quantity: f.quantity - Number(quantity),
-
-              status: f.quantity - Number(quantity) === 0 ? "Requested" : f.status }
-
-          : f
-
-      )
-
-    );
-
- 
-
-    notify("Food request submitted!");
-
-  };
-
- 
-
-  const updateRequest = (id, status) => {
-
-  const currentRequest = requests.find((r) => r.id === id);
-
- 
-
-  if (!currentRequest) return;
-
- 
-
-  if (status === "Accepted" && !currentRequest.stockReserved) {
-
-    const food = foods.find((f) => f.id === currentRequest.foodId);
-
- 
-
-    if (food && food.quantity < currentRequest.quantity) {
-
-      notify("Not enough food quantity is available now.");
-
-      return;
-
+    try {
+      await apiRequest("deliveries/" + deliveryId + "/update-status/", {
+        method: "POST",
+        body: { status: apiStatus },
+      });
+      await refreshRoleData(user);
+      notify("Delivery status updated.");
+    } catch (error) {
+      notify(error.message || "Unable to update delivery status.");
     }
-
- 
-
-    if (food) {
-
-      setFoods((old) =>
-
-        old.map((f) =>
-
-          f.id === food.id
-
-            ? {
-
-                ...f,
-
-                quantity: f.quantity - currentRequest.quantity,
-
-                status:
-
-                  f.quantity - currentRequest.quantity === 0
-
-                    ? "Requested"
-
-                    : "Available",
-
-              }
-
-            : f
-
-        )
-
-      );
-
+  };
+  const verifyDonation = async (id, status) => {
+    try {
+      await apiRequest(`donations/verify/${id}/`, { method: "PATCH", body: { status } });
+      await refreshRoleData(user);
+      notify(`Donation ${status.toLowerCase()}.`);
+    } catch (error) {
+      notify(error.message || "Unable to verify this donation.");
     }
-
-  }
-
- 
-
-  if (status === "Rejected" && currentRequest.stockReserved) {
-
-    setFoods((old) =>
-
-      old.map((f) =>
-
-        f.id === currentRequest.foodId
-
-          ? {
-
-              ...f,
-
-              quantity: f.quantity + currentRequest.quantity,
-
-              status: "Available",
-
-            }
-
-          : f
-
-      )
-
-    );
-
-  }
-
- 
-
-  setRequests((old) =>
-
-    old.map((r) =>
-
-      r.id === id
-
-        ? {
-
-            ...r,
-
-            status,
-
-            stockReserved:
-
-              status === "Accepted"
-
-                ? true
-
-                : status === "Rejected"
-
-                ? false
-
-                : r.stockReserved,
-
-          }
-
-        : r
-
-    )
-
-  );
-
- 
-
-  notify(`Request ${status.toLowerCase()}!`);
-
-};
-
- 
-
-const assignVolunteer = (id, volunteerName) => {
-
-  const task = requests.find((r) => r.id === id);
-
- 
-
-  if (!task) return;
-
- 
-
-  if (task.volunteer !== "Not assigned") {
-
-    notify("This task has already been assigned.");
-
-    return;
-
-  }
-
- 
-
-  setRequests((old) =>
-
-    old.map((r) =>
-
-      r.id === id
-
-        ? { ...r, volunteer: volunteerName }
-
-        : r
-
-    )
-
-  );
-
- 
-
-  notify("Delivery task assigned successfully!");
-
-  setPage("my-tasks");
-
-};
-
- 
-
-  const updateFoodStatus = (id, status) => {
-
-    setFoods((old) =>
-
-      old.map((f) => f.id === id ? { ...f, status } : f)
-
-    );
-
-    notify("Food status updated!");
-
   };
-
- 
-
-  const deleteFood = (id) => {
-
-    setFoods((old) => old.filter((f) => f.id !== id));
-
-    notify("Food listing removed.");
-
+  const deleteFood = async (id) => {
+    try {
+      await apiRequest("food/" + id + "/", { method: "DELETE" });
+      await refreshRoleData(user);
+      notify("Food listing removed.");
+    } catch (error) {
+      notify(error.message || "Unable to remove this food listing.");
+    }
   };
-
- 
-
   const navItems = {
 
     Donor: [
-
-      ["dashboard", "Dashboard", LayoutDashboard],
-
-      ["add-food", "Donate Food", Plus],
-
-      ["my-donations", "My Donations", Utensils],
-
-      ["requests", "Requests", ClipboardList],
-
-      ["rewards", "My Impact", Award]
-
-    ],
+  ["dashboard", "Dashboard", LayoutDashboard],
+  ["add-food", "Donate Food", Plus],
+  ["my-donations", "My Donations", Utensils],
+  ["money-donation", "Donate Money", Heart],
+  ["requests", "Requests", ClipboardList],
+  ["tracking", "Track Deliveries", Truck],
+  ["rewards", "My Impact", Award]
+],
 
     
 
@@ -750,7 +582,9 @@ const assignVolunteer = (id, volunteerName) => {
 
   ["reports", "Impact Reports", TrendingUp],
 
-  ["rewards-admin", "Rewards Management", Award]
+  ["rewards-admin", "Rewards Management", Award],
+
+  ["transactions", "Transactions", ClipboardList]
 
      ],
 
@@ -951,9 +785,6 @@ const assignVolunteer = (id, volunteerName) => {
           <span>Workspace / <b>{page.replace("-", " ")}</b></span>
 
           <div className="top-user">
-
-            <span className="demo-label">● Demo Mode</span>
-
             <div className="profile-avatar small">{user.name.charAt(0)}</div>
 
             <b>{user.name}</b>
@@ -964,11 +795,18 @@ const assignVolunteer = (id, volunteerName) => {
 
  
 
-        <div className="content">
+        <div className="content" aria-busy={dataLoading}>
+          {dataLoading && <p role="status">Loading your MealConnect data…</p>}
+          {dataError && (
+            <div className="panel" role="alert">
+              <p>{dataError}</p>
+              <button className="btn btn-outline" onClick={() => refreshRoleData(user)}>Retry</button>
+            </div>
+          )}
 
           {page === "dashboard" && (
 
-            <Dashboard user={user} foods={foods} requests={requests} setPage={setPage} />
+            <Dashboard user={user} foods={foods} requests={requests} deliveries={deliveries} setPage={setPage} />
 
           )}
 
@@ -976,15 +814,28 @@ const assignVolunteer = (id, volunteerName) => {
 
           {page === "add-food" && user.role === "Donor" && (
 
-            <AddFood onAdd={addFood} />
+            <AddFood onAdd={addFood} user={user} />
 
+          )}
+
+
+          {page === "money-donation" && user.role === "Donor" && (
+  <MoneyDonation
+    donations={moneyDonations}
+    summary={moneyDonationSummary}
+    onDonate={addMoneyDonation}
+  />
+)}
+
+          {page === "transactions" && user.role === "Admin" && (
+            <AdminTransactions donations={moneyDonations} onVerify={verifyDonation} />
           )}
 
  
 
           {page === "my-donations" && user.role === "Donor" && (
 
-            <MyDonations foods={foods} user={user} onDelete={deleteFood} />
+            <MyDonations foods={foods} user={user} onDelete={deleteFood} loading={dataLoading} />
 
           )}
 
@@ -992,7 +843,7 @@ const assignVolunteer = (id, volunteerName) => {
 
           {page === "browse-food" && user.role === "Receiver" && (
 
-            <BrowseFood foods={foods} onRequest={createRequest} />
+            <BrowseFood foods={foods} onRequest={createRequest} loading={dataLoading} />
 
           )}
 
@@ -1000,55 +851,42 @@ const assignVolunteer = (id, volunteerName) => {
 
           {page === "my-requests" && user.role === "Receiver" && (
 
-            <MyRequests requests={requests} user={user} />
+            <MyRequests requests={requests} loading={dataLoading} />
 
           )}
 
  
 
           {page === "tracking" && user.role === "Receiver" && (
+            <Tracking requests={requests} deliveries={deliveries} onConfirmDelivery={confirmDelivery} />
 
-            <Tracking requests={requests} user={user} />
-
+          )}
+          {page === "tracking" && user.role === "Donor" && (
+            <Tracking requests={requests} deliveries={deliveries} onConfirmDelivery={confirmDelivery} donorView />
           )}
 
  
 
           {page === "tasks" && user.role === "Volunteer" && (
-
-            <VolunteerTasks
-
-              requests={requests}
-
-              onAssign={assignVolunteer}
-
-              user={user}
-
-            />
-
+            <VolunteerTasks deliveries={deliveries} onAccept={updateDeliveryStatus} />
           )}
-
- 
-
           {page === "my-tasks" && user.role === "Volunteer" && (
-
             <MyTasks
-
-              requests={requests}
-
-              user={user}
-
-              onUpdate={updateRequest}
-
+              key={user.id}
+              deliveries={deliveries}
+              onUpdate={updateDeliveryStatus}
+              onLocationUpdate={updateDeliveryLocation}
             />
-
           )}
-
- 
-
           {page === "rewards" && (
 
-            <Rewards user={user} requests={requests} foods={foods} />
+            <Rewards
+              user={user}
+              requests={requests}
+              deliveries={deliveries}
+              rewardSummary={rewardSummary}
+              rewardHistory={rewardHistory}
+            />
 
           )}
 
@@ -1116,8 +954,6 @@ const assignVolunteer = (id, volunteerName) => {
 
     foods={foods}
 
-    user={user}
-
     onRequest={createSmartRequest}
 
   />
@@ -1126,24 +962,15 @@ const assignVolunteer = (id, volunteerName) => {
 
  
 
-{page === "requests" && user.role === "Donor" && (
-
-  <DonorIncomingRequests
-
-    requests={requests}
-
-    foods={foods}
-
-    user={user}
-
-    onUpdate={updateRequest}
-
-  />
-
-)}
-
- 
-
+          {page === "requests" && user.role === "Donor" && (
+            <DonorIncomingRequests
+              requests={requests}
+              onUpdate={updateRequest}
+              deliveries={deliveries}
+              volunteers={volunteers}
+              onAssign={assignVolunteer}
+            />
+          )}
 {page === "matching-admin" && user.role === "Admin" && (
 
   <MatchingAdminManagement
@@ -1776,37 +1603,29 @@ function StatCard({ icon: Icon, label, value, description }) {
 
  
 
-function Dashboard({ user, foods, requests, setPage }) {
+function Dashboard({ user, foods, requests, deliveries, setPage }) {
 
-  const donorRequests = requests.filter(r =>
+  const donorRequests = requests;
 
-    foods.some(f => f.id === r.foodId && f.donor === user.name)
-
-  );
-
- 
-
-  const myRequests = requests.filter(r => r.receiver === user.name);
-
- 
+  const myRequests = requests;
 
   const stats = {
 
     Donor: [
 
-      [Utensils, "Food listings", foods.filter(f => f.donor === user.name).length],
+      [Utensils, "Food listings", foods.length],
 
       [ClipboardList, "Requests received", donorRequests.length],
 
       [CheckCircle, "Completed", donorRequests.filter(r => r.status === "Completed").length],
 
-      [Heart, "Meals listed", foods.filter(f => f.donor === user.name).reduce((a, f) => a + f.quantity, 0)]
+      [Heart, "Meals listed", foods.reduce((a, f) => a + f.servings, 0)]
 
     ],
 
     Receiver: [
 
-      [Utensils, "Available food", foods.filter(f => f.status === "Available" && f.quantity > 0).length],
+      [Utensils, "Available food", foods.filter(f => f.status === "Available" && f.servings > 0).length],
 
       [ClipboardList, "My requests", myRequests.length],
 
@@ -1817,17 +1636,11 @@ function Dashboard({ user, foods, requests, setPage }) {
     ],
 
     Volunteer: [
-
-      [Truck, "Assigned tasks", requests.filter(r => r.volunteer === user.name).length],
-
-      [CheckCircle, "Completed", requests.filter(r => r.volunteer === user.name && r.status === "Completed").length],
-
-      [Clock, "Pending", requests.filter(r => r.volunteer === user.name && r.status !== "Completed").length],
-
-      [Heart, "Community impact", requests.filter(r => r.volunteer === user.name && r.status === "Completed").reduce((a, r) => a + r.quantity, 0)]
-
+      [Truck, "Assigned tasks", deliveries.filter(d => !["DELIVERED", "CANCELLED"].includes(d.apiStatus)).length],
+      [CheckCircle, "Completed", deliveries.filter(d => d.apiStatus === "DELIVERED").length],
+      [Clock, "Pending", deliveries.filter(d => ["ASSIGNED", "ACCEPTED", "PICKED_UP"].includes(d.apiStatus)).length],
+      [Heart, "Community impact", deliveries.filter(d => d.apiStatus === "DELIVERED").reduce((a, d) => a + d.quantity, 0)]
     ],
-
     Admin: [
 
       [Utensils, "Food listings", foods.length],
@@ -2034,143 +1847,78 @@ function Status({ value }) {
 
  
 
-function AddFood({ onAdd }) {
-
+function AddFood({ onAdd, user }) {
   const [form, setForm] = useState({
-
-    name: "", category: "Meals", quantity: "", unit: "Meals",
-
-    location: "", donor: "", phone: "", expiry: "", image: "",
-
-    description: ""
-
+    name: "",
+    category: "Meals",
+    quantity: "",
+    unit: "Kg",
+    servings: "",
+    location: "",
+    city: "",
+    state: "",
+    pincode: "",
+    preparedAt: "",
+    expiry: "",
+    image: null,
+    description: "",
   });
 
- 
-
-  const change = (e) =>
-
-    setForm({ ...form, [e.target.name]: e.target.value });
-
- 
-
-  const submit = (e) => {
-
-    e.preventDefault();
-
-    if (!form.name.trim() || !form.quantity || Number(form.quantity) <= 0 ||
-
-        !form.location.trim() || !form.expiry.trim()) return;
-
- 
-
-    onAdd({
-
-      ...form,
-
-      quantity: Number(form.quantity),
-
-      image: form.image || "https://images.unsplash.com/photo-1547592180-85f173990554?w=700"
-
-    });
-
+  const change = (event) => {
+    const { name, value, files } = event.target;
+    setForm((current) => ({
+      ...current,
+      [name]: files ? files[0] || null : value,
+    }));
   };
 
- 
+  const submit = (event) => {
+    event.preventDefault();
+    if (!form.name.trim() || !form.quantity || !form.servings ||
+        !form.location.trim() || !form.city.trim() || !form.state.trim() ||
+        !form.pincode.trim() || !form.preparedAt || !form.expiry) return;
+
+    onAdd({ ...form, quantity: Number(form.quantity), servings: Number(form.servings) });
+  };
 
   return (
-
     <>
-
       <Heading title="Donate surplus food" subtitle="Share your available food with someone who needs it." />
-
- 
-
       <div className="form-panel">
-
         <h3>Food donation details</h3>
-
         <p>Provide accurate information to help receivers find your donation.</p>
-
- 
-
         <form className="form-grid" onSubmit={submit}>
-
           <label>Food name<input name="name" value={form.name} onChange={change} placeholder="Example: Vegetable meals" required /></label>
-
- 
-
           <label>Food category
-
             <select name="category" value={form.category} onChange={change}>
-
               <option>Meals</option><option>Rice</option><option>Bakery</option><option>Fruits</option><option>Vegetables</option><option>Other</option>
-
             </select>
-
           </label>
-
- 
-
-          <label>Quantity<input type="number" min="1" name="quantity" value={form.quantity} onChange={change} placeholder="Enter quantity" required /></label>
-
- 
-
+          <label>Quantity<input type="number" min="0.01" step="0.01" name="quantity" value={form.quantity} onChange={change} placeholder="Enter physical quantity" required /></label>
           <label>Unit
-
             <select name="unit" value={form.unit} onChange={change}>
-
-              <option>Meals</option><option>Packets</option><option>Boxes</option><option>Kg</option>
-
+              <option>Kg</option><option>Meals</option><option>Packets</option><option>Boxes</option>
             </select>
-
           </label>
-
- 
-
-          <label>Pickup location<input name="location" value={form.location} onChange={change} placeholder="Enter location" required /></label>
-
- 
-
-          <label>Donor / Organization name<input name="donor" value={form.donor} onChange={change} placeholder="Organization name" required /></label>
-
- 
-
-          <label>Contact number<input name="phone" value={form.phone} onChange={change} placeholder="Phone number" /></label>
-
- 
-
-          <label>Expiry / Pickup deadline<input name="expiry" value={form.expiry} onChange={change} placeholder="Example: Today, 7 PM" required /></label>
-
- 
-
-          <label className="full-width">Image URL (optional)<input name="image" value={form.image} onChange={change} placeholder="Paste a food image URL" /></label>
-
- 
-
+          <label>Available servings<input type="number" min="1" step="1" name="servings" value={form.servings} onChange={change} placeholder="Number of servings" required /></label>
+          <label>Pickup address<input name="location" value={form.location} onChange={change} placeholder="Street address or pickup details" required /></label>
+          <label>City<input name="city" value={form.city} onChange={change} placeholder="City" required /></label>
+          <label>State<input name="state" value={form.state} onChange={change} placeholder="State" required /></label>
+          <label>PIN code<input name="pincode" value={form.pincode} onChange={change} placeholder="PIN code" required /></label>
+          <label>Prepared at<input type="datetime-local" name="preparedAt" value={form.preparedAt} onChange={change} required /></label>
+          <label>Expiry time<input type="datetime-local" name="expiry" value={form.expiry} onChange={change} required /></label>
+          <label>Donor<input value={user.name} readOnly /></label>
+          <label>Contact number<input value={user.phone || "Add a phone number in your profile"} readOnly /></label>
+          <label className="full-width">Food image (optional)<input type="file" name="image" accept="image/*" onChange={change} /></label>
           <label className="full-width">Food description<textarea name="description" value={form.description} onChange={change} placeholder="Describe the food and its condition..." /></label>
-
- 
-
           <div className="form-actions full-width">
-
             <button type="submit" className="btn btn-primary"><Plus size={17} /> Publish donation</button>
-
           </div>
-
         </form>
-
       </div>
-
     </>
-
   );
-
 }
-
- 
-
- 
 
 // FOOD CARD
 
@@ -2204,7 +1952,8 @@ function FoodCard({ food, onRequest }) {
 
           <h3>{food.name}</h3>
 
-          <b>{food.quantity} <small>{food.unit}</small></b>
+          <b>{food.servings} <small>servings</small></b>
+          <small>{food.quantity} {food.unit}</small>
 
         </div>
 
@@ -2230,13 +1979,13 @@ function FoodCard({ food, onRequest }) {
 
           <div className="request-controls">
 
-            <label>Quantity
+            <label>Servings requested
 
-              <input type="number" min="1" max={food.quantity} value={quantity} onChange={e => setQuantity(Number(e.target.value))} />
+              <input type="number" min="1" max={food.servings} value={quantity} onChange={e => setQuantity(Number(e.target.value))} />
 
             </label>
 
-            <button className="btn btn-primary" disabled={food.quantity < 1 || quantity < 1 || quantity > food.quantity} onClick={() => onRequest(food, quantity)}>
+            <button className="btn btn-primary" disabled={food.servings < 1 || quantity < 1 || quantity > food.servings} onClick={() => onRequest(food, quantity)}>
 
               Request food <ArrowRight size={14} />
 
@@ -2262,81 +2011,60 @@ function FoodCard({ food, onRequest }) {
 
  
 
-function BrowseFood({ foods, onRequest }) {
-
+function BrowseFood({ foods, onRequest, loading }) {
   const [search, setSearch] = useState("");
-
   const [category, setCategory] = useState("All");
 
- 
+  const filtered = foods.filter((food) => {
+    const categoryMatches = category === "All" ||
+      food.category === category ||
+      (category === "Rice" && food.category === "Meals" && food.name.toLowerCase().includes("rice"));
+    const searchMatches = `${food.name} ${food.description} ${food.location} ${food.donor}`
+      .toLowerCase()
+      .includes(search.toLowerCase());
 
-  const filtered = foods.filter(f =>
-
-    f.quantity > 0 &&
-
-    f.status === "Available" &&
-
-    (category === "All" || f.category === category) &&
-
-    `${f.name} ${f.location} ${f.donor}`.toLowerCase().includes(search.toLowerCase())
-
-  );
-
- 
+    return food.servings > 0 && food.status === "Available" && categoryMatches && searchMatches;
+  });
 
   return (
-
     <>
-
       <Heading title="Discover available food" subtitle="Browse donations shared by restaurants and food donors." />
-
- 
-
       <div className="filter-bar">
-
-        <div className="search-box"><Search size={17} /><input placeholder="Search food or location..." value={search} onChange={e => setSearch(e.target.value)} /></div>
-
-        <select value={category} onChange={e => setCategory(e.target.value)}>
-
-          {["All", "Meals", "Rice", "Bakery", "Fruits", "Vegetables", "Other"].map(c => <option key={c}>{c}</option>)}
-
+        <div className="search-box">
+          <Search size={17} />
+          <input
+            placeholder="Search food or location..."
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
+        <select value={category} onChange={(event) => setCategory(event.target.value)}>
+          {["All", "Meals", "Rice", "Bakery", "Fruits", "Vegetables", "Other"].map((item) => (
+            <option key={item}>{item}</option>
+          ))}
         </select>
-
         <span>{filtered.length} listings found</span>
-
       </div>
-
- 
-
       <div className="food-grid">
-
-        {filtered.map(food => (
-
+        {filtered.map((food) => (
           <FoodCard key={food.id} food={food} onRequest={onRequest} />
-
         ))}
-
-        {filtered.length === 0 && <Empty title="No food found" message="Try another search or category." />}
-
+        {loading && <p role="status">Loading available food…</p>}
+        {!loading && filtered.length === 0 && (
+          <Empty title="No food found" message="Try another search or category." />
+        )}
       </div>
-
     </>
-
   );
-
 }
-
- 
-
- 
 
 // DONATIONS LIST
 
  
 
-function MyDonations({ foods, user, onDelete }) {
+function MyDonations({ foods, user, onDelete, loading }) {
 
-  const ownFoods = user.role === "Admin" ? foods : foods.filter(f => f.donor === user.name);
+  const ownFoods = foods;
 
  
 
@@ -2362,7 +2090,7 @@ function MyDonations({ foods, user, onDelete }) {
 
                 <td><b>{f.name}</b><small>{f.donor}</small></td>
 
-                <td>{f.quantity} {f.unit}</td>
+                <td>{f.quantity} {f.unit}<small>{f.servings} servings</small></td>
 
                 <td>{f.location}</td>
 
@@ -2380,7 +2108,8 @@ function MyDonations({ foods, user, onDelete }) {
 
         </table>
 
-        {ownFoods.length === 0 && <Empty title="No donations yet" message="Your published donations will appear here." />}
+        {loading && <p role="status">Loading your food listings…</p>}
+        {!loading && ownFoods.length === 0 && <Empty title="No donations yet" message="Your published donations will appear here." />}
 
       </div>
 
@@ -2404,7 +2133,7 @@ function RequestManagement({ requests, user, onUpdate }) {
 
     ? requests
 
-    : requests.filter(r => initialFoods.some(f => f.id === r.foodId && f.donor === user.name));
+    : requests;
 
  
 
@@ -2482,9 +2211,9 @@ function RequestManagement({ requests, user, onUpdate }) {
 
  
 
-function MyRequests({ requests, user }) {
+function MyRequests({ requests, loading }) {
 
-  const mine = requests.filter(r => r.receiver === user.name);
+  const mine = requests;
 
  
 
@@ -2516,7 +2245,8 @@ function MyRequests({ requests, user }) {
 
         </table>
 
-        {mine.length === 0 && <Empty title="No requests submitted" message="Browse available food to submit a request." />}
+        {loading && <p role="status">Loading your requests…</p>}
+        {!loading && mine.length === 0 && <Empty title="No requests submitted" message="Browse available food to submit a request." />}
 
       </div>
 
@@ -2536,347 +2266,288 @@ function MyRequests({ requests, user }) {
 
  
 
-function Tracking({ requests, user }) {
+function ReceiverLiveLocation({ deliveryId, destinationAddress = "", destination = "" }) {
+  const [location, setLocation] = useState(null);
+  const [message, setMessage] = useState("Checking for a shared volunteer location…");
 
-  const mine = requests.filter((r) => r.receiver === user.name);
+  useEffect(() => {
+    let active = true;
+    const loadLocation = async () => {
+      try {
+        const result = await apiRequest("deliveries/" + deliveryId + "/live-location/");
+        if (active) {
+          setLocation(result.location);
+          setMessage("");
+        }
+      } catch {
+        if (active) {
+          setLocation(null);
+          setMessage("The volunteer has not shared a live location yet.");
+        }
+      }
+    };
 
- 
+    loadLocation();
+    const interval = window.setInterval(loadLocation, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [deliveryId]);
 
-  const stages = [
-
-    "Pending",
-
-    "Matched",
-
-    "Accepted",
-
-    "Preparing Food",
-
-    "Ready for Pickup",
-
-    "Out for Delivery",
-
-    "Completed",
-
-  ];
-
- 
-
-  const getStageIndex = (request) => {
-
-    if (request.status === "Rejected") return -1;
-
- 
-
-    if (request.status === "Assigned") return 2;
-
-    if (request.status === "Picked Up") return 4;
-
- 
-
-    if (request.status === "Pending" && request.matchScore) return 1;
-
- 
-
-    return stages.indexOf(request.status);
-
-  };
-
- 
+  if (!location) return <p role="status">{message}</p>;
 
   return (
-
-    <>
-
-      <Heading
-
-        title="Delivery tracking"
-
-        subtitle="Follow the progress of your food requests."
-
-      />
-
- 
-
-      <div className="tracking-list">
-
-        {mine.map((request) => {
-
-          const index = getStageIndex(request);
-
- 
-
-          return (
-
-            <div className="panel" key={request.id}>
-
-              <div className="panel-heading">
-
-                <div>
-
-                  <h3>{request.foodName}</h3>
-
-                  <p>
-
-                    Request #{request.id} · {request.quantity} meals
-
-                  </p>
-
-                </div>
-
-                <Status value={request.status} />
-
-              </div>
-
- 
-
-              {request.status === "Rejected" ? (
-
-                <p className="request-status-note">
-
-                  This request was rejected by the donor.
-
-                </p>
-
-              ) : (
-
-                <div className="timeline tracking-timeline">
-
-                  {stages.map((stage, i) => (
-
-                    <div
-
-                      className={`timeline-step ${
-
-                        index >= i ? "done" : ""
-
-                      }`}
-
-                      key={stage}
-
-                    >
-
-                      <span>
-
-                        {index >= i ? (
-
-                          <CheckCircle size={14} />
-
-                        ) : (
-
-                          i + 1
-
-                        )}
-
-                      </span>
-
-                      <small>{stage}</small>
-
-                    </div>
-
-                  ))}
-
-                </div>
-
-              )}
-
- 
-
-              <div className="tracking-bottom">
-
-                <span>
-
-                  <Truck size={15} />
-
-                  Volunteer: {request.volunteer}
-
-                </span>
-
-                <span>
-
-                  <MapPin size={15} />
-
-                  {request.location}
-
-                </span>
-
-              </div>
-
-            </div>
-
-          );
-
-        })}
-
- 
-
-        {mine.length === 0 && (
-
-          <Empty
-
-            title="Nothing to track"
-
-            message="Your food requests will appear here."
-
-          />
-
-        )}
-
-      </div>
-
-    </>
-
+    <div className="live-location-panel">
+      <h4><MapPin size={17} /> Volunteer live location</h4>
+      <p>Latitude: {location.latitude}</p>
+      <p>Longitude: {location.longitude}</p>
+      <p>Last updated: {new Date(location.updated_at).toLocaleTimeString()}</p>
+      <a
+        href={"https://www.google.com/maps?q=" + location.latitude + "," + location.longitude}
+        target="_blank"
+        rel="noreferrer"
+      >
+        View on map
+      </a>
+      {(destinationAddress || destination) && (
+        <a
+          href={`https://www.google.com/maps/dir/?api=1&origin=${location.latitude},${location.longitude}&destination=${encodeURIComponent([destinationAddress, destination].filter(Boolean).join(", "))}`}
+          target="_blank"
+          rel="noreferrer"
+        >
+          View route to receiver
+        </a>
+      )}
+    </div>
   );
-
 }
 
- 
 
- 
+function Tracking({ requests, deliveries, onConfirmDelivery, donorView = false }) {
+  const stages = ["Pending", "Accepted", "Assigned", "Picked Up", "In Transit", "Completed"];
 
- 
+  const getStageIndex = (request, delivery) => {
+    if (request.status === "Rejected" || request.status === "Cancelled") return -1;
+    if (!delivery) return request.status === "Accepted" ? 1 : 0;
+    if (delivery.apiStatus === "ASSIGNED") return 2;
+    if (delivery.apiStatus === "ACCEPTED") return 2;
+    if (delivery.apiStatus === "PICKED_UP") return 3;
+    if (delivery.apiStatus === "IN_TRANSIT") return 4;
+    if (delivery.apiStatus === "DELIVERED") return 5;
+    return request.status === "Accepted" ? 1 : 0;
+  };
+
+  return (
+    <>
+      <Heading title={donorView ? "Live donation tracking" : "Delivery tracking"} subtitle="Follow delivery progress and the volunteer's latest shared location." />
+      <div className="tracking-list">
+        {requests.map((request) => {
+          const delivery = deliveries.find((item) => item.foodRequestId === request.id);
+          const stageIndex = getStageIndex(request, delivery);
+          const terminalStatus = ["Rejected", "Cancelled"].includes(request.status);
+
+          return (
+            <div className="panel" key={request.id}>
+              <div className="panel-heading">
+                <div>
+                  <h3>{request.foodName}</h3>
+                  <p>Request #{request.id} · {request.quantity} servings</p>
+                </div>
+                <Status value={delivery?.status || request.status} />
+              </div>
+
+              {terminalStatus ? (
+                <p className="request-status-note">This request is {request.status.toLowerCase()}.</p>
+              ) : (
+                <div className="timeline tracking-timeline">
+                  {stages.map((stage, index) => (
+                    <div className={"timeline-step " + (stageIndex >= index ? "done" : "")} key={stage}>
+                      <span>{stageIndex >= index ? <CheckCircle size={14} /> : index + 1}</span>
+                      <small>{stage}</small>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="tracking-bottom">
+                <span><Truck size={15} /> Volunteer: {delivery?.volunteer || "Not assigned"}{delivery?.volunteerPhone ? ` · ${delivery.volunteerPhone}` : ""}</span>
+                <span><MapPin size={15} /> {request.location}</span>
+                {delivery?.destinationAddress && <span><MapPin size={15} /> Destination: {delivery.destinationAddress}{delivery.destination ? `, ${delivery.destination}` : ""}</span>}
+              </div>
+
+              {delivery && ["ASSIGNED", "ACCEPTED", "PICKED_UP", "IN_TRANSIT"].includes(delivery.apiStatus) && (
+                <ReceiverLiveLocation deliveryId={delivery.id} destinationAddress={delivery.destinationAddress} destination={delivery.destination} />
+              )}
+
+              {delivery?.apiStatus === "IN_TRANSIT" && !donorView && (
+                <DeliveryQrScanner onScan={onConfirmDelivery} />
+              )}
+            </div>
+          );
+        })}
+        {requests.length === 0 && (
+            <Empty title="Nothing to track" message={donorView ? "Deliveries for your accepted donations will appear here." : "Your food requests will appear here."} />
+        )}
+      </div>
+    </>
+  );
+}
 
 // VOLUNTEER TASKS
 
  
 
-function VolunteerTasks({ requests, onAssign, user }) {
-
-    const available = requests.filter(
-
-  (r) =>
-
-    (r.status === "Accepted" || r.status === "Pending") &&
-
-    r.volunteer === "Not assigned"
-
-);
-
- 
+function VolunteerTasks({ deliveries, onAccept }) {
+  const available = deliveries.filter((delivery) => delivery.apiStatus === "ASSIGNED");
 
   return (
-
     <>
-
-      <Heading title="Available delivery tasks" subtitle="Help connect food donations with their destinations." />
-
- 
-
+      <Heading title="Assigned delivery tasks" subtitle="Accept a delivery assigned to you by a donor." />
       <div className="task-grid">
-
-        {available.map(r => (
-
-          <div className="task-card" key={r.id}>
-
-            <div className="panel-heading"><span className="eyebrow">DELIVERY TASK</span><Status value={r.status} /></div>
-
-            <h3>{r.foodName}</h3>
-
+        {available.map((delivery) => (
+          <div className="task-card" key={delivery.id}>
+            <Status value={delivery.status} />
+            <h3>{delivery.foodName}</h3>
             <div className="task-info">
-
-              <span><MapPin size={15} /> {r.location}</span>
-
-              <span><Users size={15} /> {r.quantity} meals</span>
-
-              <span><User size={15} /> {r.receiver}</span>
-
+              <span><MapPin size={15} /> {delivery.location || "Pickup location provided by donor"}</span>
+              <span><Users size={15} /> {delivery.quantity} servings</span>
+              <span><User size={15} /> Receiver: {delivery.receiver}</span>
             </div>
-
-            <button className="btn btn-primary btn-full" disabled={r.volunteer !== "Not assigned"} onClick={() => onAssign(r.id, user.name)}>
-
-              {r.volunteer === "Not assigned" ? "Accept delivery task" : `Assigned to ${r.volunteer}`}
-
+            <button className="btn btn-primary btn-full" onClick={() => onAccept(delivery.id, "Accepted")}>
+              Accept delivery
             </button>
-
           </div>
-
         ))}
-
-        {available.length === 0 && <Empty title="No available tasks" message="Check back for new delivery assignments." />}
-
+        {available.length === 0 && (
+          <Empty title="No assigned tasks to accept" message="New assignments from donors will appear here." />
+        )}
       </div>
-
     </>
-
   );
-
 }
 
- 
-
- 
 
 // VOLUNTEER DELIVERIES
 
- 
+function MyTasks({ deliveries, onUpdate, onLocationUpdate }) {
+  const [locationState, setLocationState] = useState({});
+  const locationUpdateRef = useRef(onLocationUpdate);
+  const lastLocationSentRef = useRef({});
+  useEffect(() => { locationUpdateRef.current = onLocationUpdate; }, [onLocationUpdate]);
 
-function MyTasks({ requests, user, onUpdate }) {
+  const activeDeliveryIds = deliveries.filter((delivery) => ["ACCEPTED", "PICKED_UP", "IN_TRANSIT"].includes(delivery.apiStatus)).map((delivery) => delivery.id);
+  const activeDeliveryKey = activeDeliveryIds.join(",");
+  useEffect(() => {
+    const currentDeliveryIds = activeDeliveryKey ? activeDeliveryKey.split(",") : [];
+    if (currentDeliveryIds.length === 0) return undefined;
+    if (!navigator.geolocation) {
+      currentDeliveryIds.forEach((deliveryId) => setLocationState((old) => ({
+        ...old,
+        [deliveryId]: "Live location is not supported by this browser.",
+      })));
+      return undefined;
+    }
+    const watchers = currentDeliveryIds.map((deliveryId) => {
+      setLocationState((old) => ({ ...old, [deliveryId]: "Requesting location permission…" }));
+      return navigator.geolocation.watchPosition(
+        ({ coords }) => {
+          if (Date.now() - (lastLocationSentRef.current[deliveryId] || 0) < 15000) return;
+          lastLocationSentRef.current[deliveryId] = Date.now();
+          setLocationState((old) => ({ ...old, [deliveryId]: "Sharing live location" }));
+          Promise.resolve(locationUpdateRef.current(deliveryId, coords.latitude, coords.longitude)).then((saved) => {
+            if (!saved) setLocationState((old) => ({ ...old, [deliveryId]: "Location update failed. Check your connection and try again." }));
+          });
+        },
+        (error) => {
+          const message = error.code === error.PERMISSION_DENIED
+            ? "Location permission denied. Enable it in your browser to share live location."
+            : error.code === error.TIMEOUT
+              ? "Location request timed out. Retrying while delivery remains active."
+              : "Current location is unavailable. Retrying while delivery remains active.";
+          setLocationState((old) => ({ ...old, [deliveryId]: message }));
+        },
+        { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+      );
+    });
+    return () => watchers.forEach((watchId) => navigator.geolocation.clearWatch(watchId));
+  }, [activeDeliveryKey]);
 
-  const mine = requests.filter(r => r.volunteer === user.name);
+  const shareLocation = (deliveryId) => {
+    if (!navigator.geolocation) {
+      alert("Location is not supported by this browser.");
+      return;
+    }
 
- 
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        Promise.resolve(onLocationUpdate(
+          deliveryId,
+          position.coords.latitude,
+          position.coords.longitude
+        )).then((saved) => setLocationState((old) => ({
+          ...old,
+          [deliveryId]: saved ? "Current location shared." : "Location update failed. Check your connection and try again.",
+        })));
+      },
+      (error) => setLocationState((old) => ({ ...old, [deliveryId]: error.code === error.PERMISSION_DENIED ? "Location permission denied." : error.code === error.TIMEOUT ? "Location request timed out." : "Location is unavailable." })),
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
 
   return (
-
     <>
-
-      <Heading title="My deliveries" subtitle="Manage the delivery tasks assigned to you." />
-
+      <Heading title="My deliveries" subtitle="Manage assigned deliveries and view completed delivery history." />
       <div className="task-grid">
-
-        {mine.map(r => (
-
-          <div className="task-card" key={r.id}>
-
-            <Status value={r.status} />
-
-            <h3>{r.foodName}</h3>
-
+        {deliveries.map((delivery) => (
+          <div className="task-card" key={delivery.id}>
+            <Status value={delivery.status} />
+            <h3>{delivery.foodName}</h3>
             <div className="task-info">
-
-              <span><MapPin size={15} /> {r.location}</span>
-
-              <span><Users size={15} /> {r.quantity} meals</span>
-
-              <span><User size={15} /> {r.receiver}</span>
-
+              <span><MapPin size={15} /> {delivery.location || "Pickup location provided by donor"}</span>
+              <span><Users size={15} /> {delivery.quantity} servings</span>
+              <span><User size={15} /> Receiver: {delivery.receiver}</span>
             </div>
-
-            <select value={r.status} onChange={e => onUpdate(r.id, e.target.value)}>
-
-              {[...new Set([r.status, "Assigned", "Picked Up", "Completed"])].map(
-
-  (s) => (
-
-    <option key={s} value={s}>
-
-      {s}
-
-    </option>
-
-  )
-
-)}
-
-            </select>
-
+            {delivery.apiStatus === "ACCEPTED" && (
+              <button className="btn btn-primary btn-full" onClick={() => onUpdate(delivery.id, "Picked Up")}>
+                Mark food picked up
+              </button>
+            )}
+            {delivery.apiStatus === "PICKED_UP" && (
+              <button className="btn btn-primary btn-full" onClick={() => onUpdate(delivery.id, "In Transit")}>
+                Start delivery
+              </button>
+            )}
+            {delivery.apiStatus === "IN_TRANSIT" && (
+              <>
+                <p role="status">In transit. Show the receiver this QR code to confirm delivery.</p>
+                <VolunteerDeliveryQr deliveryId={delivery.id} />
+              </>
+            )}
+            {["ACCEPTED", "PICKED_UP", "IN_TRANSIT"].includes(delivery.apiStatus) && (
+              <>
+                <button className="btn btn-outline btn-full" type="button" onClick={() => shareLocation(delivery.id)}>
+                  <MapPin size={16} /> Share Current Location
+                </button>
+                {delivery.liveLocation && (
+                  <p className="location-update-note">
+                    <CheckCircle size={15} /> Live location is available to the receiver.
+                  </p>
+                )}
+              </>
+            )}
+            {delivery.apiStatus === "DELIVERED" && (
+              <p>Delivery completed {delivery.deliveredTime && "on " + new Date(delivery.deliveredTime).toLocaleString()}.</p>
+            )}
           </div>
-
         ))}
-
-        {mine.length === 0 && <Empty title="No deliveries assigned" message="Find a task from Available Tasks." />}
-
+        {deliveries.length === 0 && (
+          <Empty title="No deliveries assigned" message="Donors will assign delivery tasks to you here." />
+        )}
       </div>
-
     </>
-
   );
-
 }
-
- 
-
- 
 
 // REWARDS
 
@@ -2886,421 +2557,113 @@ function MyTasks({ requests, user, onUpdate }) {
 
  
 
-function Rewards({ user, requests, foods }) {
-
-  const summary = getUserRewardSummary(user, requests, foods);
-
- 
-
-  const allUsers = [...users, user].filter(
-
-    (person, index, array) =>
-
-      array.findIndex((item) => item.name === person.name) === index
-
-  );
-
- 
-
-  const leaderboard = getRewardLeaderboard(
-
-    allUsers,
-
-    requests,
-
-    foods,
-
-    user.role
-
-  );
-
- 
-
-  const myRank =
-
-    leaderboard.findIndex((person) => person.name === user.name) + 1;
-
- 
+function Rewards({ user, requests, deliveries, rewardSummary, rewardHistory }) {
+  const completedRequests = requests.filter((request) => request.status === "Completed");
+  const completedDeliveries = deliveries.filter((delivery) => delivery.apiStatus === "DELIVERED");
+  const completedActivities = user.role === "Donor" ? rewardHistory.length :
+    user.role === "Receiver" ? completedRequests.length : completedDeliveries.length;
+  const meals = user.role === "Receiver"
+    ? completedRequests.reduce((total, request) => total + request.quantity, 0)
+    : completedDeliveries.reduce((total, delivery) => total + delivery.quantity, 0);
+  const points = user.role === "Donor" ? Number(rewardSummary?.total_points || 0) : 0;
+  const level = points >= 5000 ? "Platinum" : points >= 2000 ? "Gold" : points >= 500 ? "Silver" : "Starter";
 
   const achievements = [
-
-    {
-
-      title: "First Contribution",
-
-      description: "Complete your first activity.",
-
-      unlocked: summary.completed.length >= 1,
-
-      icon: "🌱",
-
-    },
-
-    {
-
-      title: "Community Supporter",
-
-      description: "Contribute 50 meals.",
-
-      unlocked: summary.meals >= 50,
-
-      icon: "🤝",
-
-    },
-
-    {
-
-      title: "Food Hero",
-
-      description: "Contribute 100 meals.",
-
-      unlocked: summary.meals >= 100,
-
-      icon: "🏅",
-
-    },
-
-    {
-
-      title: "Impact Champion",
-
-      description: "Contribute 500 meals.",
-
-      unlocked: summary.meals >= 500,
-
-      icon: "🏆",
-
-    },
-
-    {
-
-      title: "Consistency Star",
-
-      description: "Complete 10 activities.",
-
-      unlocked: summary.completed.length >= 10,
-
-      icon: "⭐",
-
-    },
-
+    { title: "First Contribution", description: "Complete your first activity.", unlocked: completedActivities >= 1, icon: "🌱" },
+    { title: "Community Supporter", description: "Contribute 50 meals.", unlocked: meals >= 50, icon: "🤝" },
+    { title: "Food Hero", description: "Contribute 100 meals.", unlocked: meals >= 100, icon: "🏅" },
+    { title: "Impact Champion", description: "Contribute 500 meals.", unlocked: meals >= 500, icon: "🏆" },
+    { title: "Consistency Star", description: "Complete 10 activities.", unlocked: completedActivities >= 10, icon: "⭐" },
   ];
 
- 
+  const history = user.role === "Donor"
+    ? rewardHistory.map((item) => ({
+        id: item.id,
+        name: item.food_name || item.description,
+        detail: new Date(item.created_at).toLocaleDateString(),
+        points: item.points,
+      }))
+    : user.role === "Receiver"
+      ? completedRequests.map((item) => ({
+          id: item.id,
+          name: item.foodName,
+          detail: item.quantity + " servings · " + item.date,
+          points: null,
+        }))
+      : completedDeliveries.map((item) => ({
+          id: item.id,
+          name: item.foodName,
+          detail: item.quantity + " servings delivered",
+          points: null,
+        }));
 
   return (
-
     <>
-
-      <Heading
-
-        title="Rewards & Recognition"
-
-        subtitle="Every contribution creates a meaningful impact."
-
-      />
-
- 
-
+      <Heading title="Rewards & Recognition" subtitle="Your contribution history and community impact from completed API records." />
       <div className="reward-hero">
-
         <div>
-
-          <span className="eyebrow">YOUR TOTAL POINTS</span>
-
+          <span className="eyebrow">{user.role === "Donor" ? "BACKEND REWARD POINTS" : "COMPLETED ACTIVITIES"}</span>
           <div className="points-number">
-
-            {summary.points} <span>PTS</span>
-
+            {user.role === "Donor" ? points : completedActivities}
+            <span>{user.role === "Donor" ? " PTS" : " activities"}</span>
           </div>
-
-          <p>
-
-            {user.role === "Receiver"
-
-              ? "Your completed food requests and community impact."
-
-              : "Earn 10 points for every meal in a completed activity."}
-
-          </p>
-
+          <p>{user.role === "Donor" && rewardSummary?.certificate_eligible
+            ? "You are eligible for a contribution certificate."
+            : user.role === "Donor"
+              ? "Points are loaded from your verified backend reward history."
+              : "Impact is calculated from your completed food requests or deliveries."}</p>
         </div>
-
         <Award size={75} />
-
       </div>
-
- 
 
       <div className="stats-grid">
-
-        <StatCard
-
-          icon={CheckCircle}
-
-          label="Completed activities"
-
-          value={summary.completed.length}
-
-          description="Successfully completed"
-
-        />
-
-        <StatCard
-
-          icon={Heart}
-
-          label="Meals impacted"
-
-          value={summary.meals}
-
-          description="Meals contributed"
-
-        />
-
-        <StatCard
-
-          icon={Award}
-
-          label="Your level"
-
-          value={summary.level}
-
-          description="Based on earned points"
-
-        />
-
-        <StatCard
-
-          icon={TrendingUp}
-
-          label="Leaderboard rank"
-
-          value={myRank ? `#${myRank}` : "—"}
-
-          description={`${user.role} leaderboard`}
-
-        />
-
+        <StatCard icon={CheckCircle} label="Completed activities" value={completedActivities} description="Loaded from backend history" />
+        <StatCard icon={Heart} label="Meals impacted" value={meals} description="Servings in completed requests or deliveries" />
+        <StatCard icon={Award} label="Your level" value={user.role === "Donor" ? level : "Impact contributor"} description={user.role === "Donor" ? "Based on backend reward points" : "Based on completed activity"} />
+        <StatCard icon={TrendingUp} label="Reward points" value={user.role === "Donor" ? points : "Not tracked"} description={user.role === "Donor" ? "From donor reward summary" : "No points endpoint exists for this role"} />
       </div>
 
- 
-
       <section className="panel reward-section">
-
         <div className="panel-heading">
-
-          <div>
-
-            <h3>Achievements & Badges</h3>
-
-            <p>Milestones you have unlocked</p>
-
-          </div>
-
+          <div><h3>Achievements & Badges</h3><p>Milestones calculated from completed backend activity</p></div>
           <Award size={22} />
-
         </div>
-
- 
-
         <div className="achievement-grid">
-
           {achievements.map((item) => (
-
-            <div
-
-              className={`achievement-card ${
-
-                item.unlocked ? "unlocked" : "locked"
-
-              }`}
-
-              key={item.title}
-
-            >
-
+            <div className={"achievement-card " + (item.unlocked ? "unlocked" : "locked")} key={item.title}>
               <span className="achievement-icon">{item.icon}</span>
-
               <h4>{item.title}</h4>
-
               <p>{item.description}</p>
-
-              <span>
-
-                {item.unlocked ? "✓ Unlocked" : "Not unlocked yet"}
-
-              </span>
-
+              <span>{item.unlocked ? "✓ Unlocked" : "Not unlocked yet"}</span>
             </div>
-
           ))}
-
         </div>
-
       </section>
 
- 
-
       <section className="panel reward-section">
-
-        <div className="panel-heading">
-
-          <div>
-
-            <h3>{user.role} Leaderboard</h3>
-
-            <p>Top contributors in this category</p>
-
-          </div>
-
-          <TrendingUp size={22} />
-
-        </div>
-
- 
-
-        <div className="leaderboard-list">
-
-          {leaderboard.slice(0, 10).map((person, index) => (
-
-            <div
-
-              className={`leaderboard-row ${
-
-                person.name === user.name ? "my-leaderboard-row" : ""
-
-              }`}
-
-              key={person.id || person.name}
-
-            >
-
-              <strong className="leaderboard-rank">
-
-                {index === 0 ? "🥇" : index === 1 ? "🥈" : index === 2 ? "🥉" : `#${index + 1}`}
-
-              </strong>
-
- 
-
-              <div className="leaderboard-avatar">
-
-                {person.name.charAt(0).toUpperCase()}
-
-              </div>
-
- 
-
-              <div className="leaderboard-person">
-
-                <b>{person.name}</b>
-
-                <small>{person.level} Contributor</small>
-
-              </div>
-
- 
-
-              <strong>{person.points} PTS</strong>
-
-            </div>
-
-          ))}
-
- 
-
-          {leaderboard.length === 0 && (
-
-            <Empty
-
-              title="No rankings yet"
-
-              message="Complete activities to appear on the leaderboard."
-
-            />
-
-          )}
-
-        </div>
-
-      </section>
-
- 
-
-      <section className="panel reward-section">
-
         <h3>Contribution History</h3>
-
- 
-
-        {summary.completed.map((request) => (
-
-          <div className="activity-row" key={request.id}>
-
-            <span className="activity-icon">
-
-              <CheckCircle size={17} />
-
-            </span>
-
- 
-
-            <div>
-
-              <b>{request.foodName}</b>
-
-              <small>
-
-                {request.quantity} meals · {request.date}
-
-              </small>
-
-            </div>
-
- 
-
-            <strong>+{Number(request.quantity) * 10} PTS</strong>
-
+        {history.map((item) => (
+          <div className="activity-row" key={item.id}>
+            <span className="activity-icon"><CheckCircle size={17} /></span>
+            <div><b>{item.name}</b><small>{item.detail}</small></div>
+            {item.points !== null && <strong>+{item.points} PTS</strong>}
           </div>
-
         ))}
-
- 
-
-        {summary.completed.length === 0 && (
-
-          <Empty
-
-            title="No completed activities"
-
-            message="Your completed contributions will appear here."
-
-          />
-
+        {history.length === 0 && (
+          <Empty title="No completed activities" message="Completed requests, deliveries, and reward transactions will appear here." />
         )}
-
       </section>
 
- 
-
-      <p className="reward-disclaimer">
-
-        Points and achievements are demonstration values. They are not
-
-        redeemable for money or physical rewards.
-
-      </p>
-
+      {user.role === "Donor" && rewardSummary && (
+        <p className="reward-disclaimer">
+          {rewardSummary.certificate_eligible
+            ? "Your account meets the backend certificate eligibility threshold."
+            : "Backend rewards are not redeemable for cash or physical goods."}
+        </p>
+      )}
     </>
-
   );
-
 }
-
- 
-
- 
 
 // ADMIN REWARDS MANAGEMENT
 
@@ -3704,3 +3067,141 @@ function Empty({ title, message }) {
 
 }
 
+
+
+// MONEY DONATION
+
+function AdminTransactions({ donations, onVerify }) {
+  return (
+    <>
+      <Heading title="Transaction verification" subtitle="Review donation records and save an administrator verification decision." />
+      <section className="panel">
+        {donations.length === 0 ? (
+          <Empty title="No transaction records" message="Donation records will appear here when submitted." />
+        ) : donations.map((donation) => (
+          <div className="activity-row" key={donation.id}>
+            <div>
+              <b>₹{donation.amount.toLocaleString("en-IN")}</b>
+              <small>Donation #{donation.id} · {donation.date}</small>
+              {donation.donor && <small>Donor: {donation.donor}</small>}
+              {donation.transactionReference && <small>Reference: {donation.transactionReference}</small>}
+              <small>Status: {donation.status}</small>
+            </div>
+            {donation.apiStatus === "PENDING" && (
+              <div className="button-row">
+                <button className="btn btn-primary" onClick={() => onVerify(donation.id, "VERIFIED")}>Mark verified</button>
+                <button className="btn btn-outline" onClick={() => onVerify(donation.id, "REJECTED")}>Mark failed</button>
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+    </>
+  );
+}
+
+function MoneyDonation({ donations, summary, onDonate }) {
+  const [amount, setAmount] = useState("");
+  const [transactionReference, setTransactionReference] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const submitDonation = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    const saved = await onDonate(amount, transactionReference);
+    if (saved) {
+      setAmount("");
+      setTransactionReference("");
+    }
+    setSaving(false);
+  };
+
+  return (
+    <>
+      <Heading
+        title="Donate Money"
+        subtitle="Record a contribution to MealConnect. Payment verification is handled separately."
+      />
+
+      <div className="panel money-donation-panel">
+        <div className="money-donation-info">
+          <Heart size={35} />
+          <h3>Make a contribution</h3>
+          <p>Your contribution can support food distribution and community activities.</p>
+          <p><strong>Payment is not processed by this form.</strong> Donation records remain pending until an administrator verifies them.</p>
+        </div>
+
+        <form onSubmit={submitDonation}>
+          <label>
+            Donation Amount (₹)
+            <input
+              type="number"
+              min="0.01"
+              step="0.01"
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+              placeholder="Enter amount"
+              required
+            />
+          </label>
+
+          <div className="donation-amount-options">
+            {[100, 200, 500, 1000].map((value) => (
+              <button type="button" key={value} onClick={() => setAmount(String(value))}>
+                ₹{value}
+              </button>
+            ))}
+          </div>
+
+          <label>
+            Transaction reference (optional)
+            <input
+              value={transactionReference}
+              onChange={(event) => setTransactionReference(event.target.value)}
+              maxLength={100}
+              placeholder="Enter UPI or bank reference"
+            />
+          </label>
+
+          <button className="btn btn-primary btn-full" type="submit" disabled={saving}>
+            {saving ? "Saving record…" : "Record donation details"}
+          </button>
+        </form>
+
+        <div className="demo-qr-section">
+          <h3>Organisation QR</h3>
+          <p><strong>DEMO ONLY — This QR cannot initiate a real payment.</strong></p>
+          <QRCodeSVG value="MEALCONNECT_DEMO_ORGANISATION_INFO_ONLY_V1" size={220} level="M" title="MealConnect demo information QR code" />
+          <DemoOrganisationQrScanner />
+          <p>
+            This QR contains demonstration information only and cannot initiate a payment. This application does not automatically receive payment confirmation.
+          </p>
+        </div>
+      </div>
+
+      <div className="stats-grid">
+        <StatCard icon={Heart} label="Recorded donations" value={summary?.total_donations ?? 0} description="Saved on the backend" />
+        <StatCard icon={CheckCircle} label="Verified amount" value={"₹" + Number(summary?.verified_amount ?? 0).toLocaleString("en-IN")} description="Administrator verified" />
+        <StatCard icon={Clock} label="Pending verification" value={summary?.pending_count ?? 0} description="Awaiting review" />
+      </div>
+
+      <section className="panel">
+        <h3>My Money Donation History</h3>
+        {donations.length === 0 ? (
+          <Empty title="No donations yet" message="Backend donation records will appear here." />
+        ) : (
+          donations.map((donation) => (
+            <div className="activity-row" key={donation.id}>
+              <div>
+                <b>₹{donation.amount.toLocaleString("en-IN")}</b>
+                <small>{donation.date}</small>
+                {donation.transactionReference && <small>Reference: {donation.transactionReference}</small>}
+              </div>
+              <span className="demo-label">{donation.status}</span>
+            </div>
+          ))
+        )}
+      </section>
+    </>
+  );
+}
